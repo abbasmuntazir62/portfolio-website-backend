@@ -36,6 +36,17 @@ app.use(
 );
 app.use(express.json({ limit: "20kb" }));
 
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "Portfolio Backend API is running",
+    endpoints: {
+      health: "/api/health",
+      contact: "/api/contact",
+    },
+  });
+});
+
 app.get("/api/health", (req, res) => {
   res.json({
     success: true,
