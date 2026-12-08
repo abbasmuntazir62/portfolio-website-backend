@@ -27,45 +27,76 @@ function normalizeOrigin(origin) {
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://portfolio-website-frontend-omega.vercel.app",
+  "https://portfolio-website-backend-lovat.vercel.app",
 ];
 
 function getAllowedOrigins() {
   const configured = String(process.env.CLIENT_ORIGIN || "")
     .split(",")
     .map(normalizeOrigin)
-    .filter(Boolean);
+    .filter((origin) => origin && origin !== "*");
 
   configured.push(...DEFAULT_ALLOWED_ORIGINS);
 
   if (process.env.NODE_ENV !== "production") {
-    configured.push("http://localhost:5173", "http://localhost:4173");
+    configured.push(
+      "http://localhost:5173",
+      "http://localhost:4173",
+      `http://localhost:${PORT}`,
+      `http://127.0.0.1:${PORT}`
+    );
   }
 
   return Array.from(new Set(configured));
 }
 
+function getRequestSelfOrigin(req) {
+  const hostHeader = String(
+    req.headers?.["x-forwarded-host"] || req.headers?.host || ""
+  )
+    .split(",")[0]
+    .trim();
+  if (!hostHeader) return "";
+
+  const protoHeader = String(
+    req.headers?.["x-forwarded-proto"] || req.protocol || "https"
+  )
+    .split(",")[0]
+    .trim();
+
+  return normalizeOrigin(`${protoHeader}://${hostHeader}`);
+}
+
 app.use(helmet());
 app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin) {
-        return callback(null, true);
-      }
+  cors((req, callback) => {
+    const originHeader = req.headers?.origin;
+    const baseOptions = {
+      methods: ["GET", "POST", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+      credentials: true,
+    };
 
-      const allowedOrigins = getAllowedOrigins();
-      const normalized = normalizeOrigin(origin);
+    if (!originHeader) {
+      return callback(null, { ...baseOptions, origin: false });
+    }
 
-      if (allowedOrigins.includes("*") || allowedOrigins.includes(normalized)) {
-        return callback(null, true);
-      }
+    const normalizedOrigin = normalizeOrigin(originHeader);
+    const allowedOrigins = getAllowedOrigins();
+    const selfOrigin = getRequestSelfOrigin(req);
 
-      const corsErr = new Error(`CORS policy: Origin ${origin} is not allowed`);
-      corsErr.statusCode = 403;
-      return callback(corsErr);
-    },
-    methods: ["GET", "POST", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-    credentials: true,
+    if (
+      allowedOrigins.includes(normalizedOrigin) ||
+      (selfOrigin && normalizedOrigin === selfOrigin)
+    ) {
+      return callback(null, { ...baseOptions, origin: normalizedOrigin });
+    }
+
+    const corsErr = new Error(
+      `CORS policy: Origin ${originHeader} is not allowed`
+    );
+    corsErr.statusCode = 403;
+    return callback(corsErr);
   })
 );
 app.use(express.json({ limit: "20kb" }));
