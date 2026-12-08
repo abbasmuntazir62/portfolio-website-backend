@@ -25,11 +25,17 @@ function normalizeOrigin(origin) {
     .replace(/\/+$/, "");
 }
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://portfolio-website-frontend-omega.vercel.app",
+];
+
 function getAllowedOrigins() {
   const configured = String(process.env.CLIENT_ORIGIN || "")
     .split(",")
     .map(normalizeOrigin)
     .filter(Boolean);
+
+  configured.push(...DEFAULT_ALLOWED_ORIGINS);
 
   if (process.env.NODE_ENV !== "production") {
     configured.push("http://localhost:5173", "http://localhost:4173");
