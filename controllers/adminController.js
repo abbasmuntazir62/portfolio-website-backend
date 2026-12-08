@@ -1,5 +1,6 @@
 import {
   CONTACT_SUBMISSIONS_TABLE,
+  describeSupabaseError,
   getSupabaseAdmin,
 } from "../config/supabase.js";
 import {
@@ -75,11 +76,11 @@ export function logoutAdmin(req, res) {
   return res.status(200).json({ success: true });
 }
 
-function getRangeStartIso(range) {
+function getRangeStartMs(range) {
   const now = Date.now();
-  if (range === "24h") return new Date(now - 24 * 60 * 60 * 1000).toISOString();
-  if (range === "7d") return new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
-  if (range === "30d") return new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+  if (range === "24h") return now - 24 * 60 * 60 * 1000;
+  if (range === "7d") return now - 7 * 24 * 60 * 60 * 1000;
+  if (range === "30d") return now - 30 * 24 * 60 * 60 * 1000;
   return null;
 }
 
@@ -96,73 +97,85 @@ export async function getSubmissions(req, res, next) {
 
     const search = String(req.query.search || "").trim().toLowerCase();
     const range = String(req.query.range || "all").trim().toLowerCase();
-    const sevenDaysAgo = new Date(
-      Date.now() - 7 * 24 * 60 * 60 * 1000
-    ).toISOString();
 
-    const [
-      { count: totalCount, error: totalErr },
-      { count: recent7dCount, error: recentErr },
-    ] = await Promise.all([
-      supabase
-        .from(CONTACT_SUBMISSIONS_TABLE)
-        .select("id", { count: "exact", head: true }),
-      supabase
-        .from(CONTACT_SUBMISSIONS_TABLE)
-        .select("id", { count: "exact", head: true })
-        .gte("created_at", sevenDaysAgo),
-    ]);
-
-    if (totalErr || recentErr) {
-      const dbErr = totalErr || recentErr;
-      if (dbErr.code === "42P01" || dbErr.code === "PGRST205") {
-        return res.status(503).json({
-          success: false,
-          message:
-            "The contact_submissions table does not exist in Supabase yet. Run backend/supabase/schema.sql first.",
-        });
-      }
-      return res.status(500).json({
-        success: false,
-        message: "Failed to query submission counts from Supabase.",
-      });
-    }
-
-    let query = supabase
+    // Use a single GET query with exact count (avoids HTTP HEAD empty error bodies)
+    const { data, count, error, status } = await supabase
       .from(CONTACT_SUBMISSIONS_TABLE)
-      .select("id, name, email, purpose, budget, subject, message, created_at")
+      .select(
+        "id, name, email, purpose, budget, subject, message, created_at",
+        { count: "exact" }
+      )
       .order("created_at", { ascending: false })
-      .limit(250);
+      .limit(500);
 
-    const rangeIso = getRangeStartIso(range);
-    if (rangeIso) {
-      query = query.gte("created_at", rangeIso);
-    }
-
-    const { data, error } = await query;
     if (error) {
-      return res.status(500).json({
+      const described = describeSupabaseError("GetSubmissions", {
+        error,
+        status,
+      });
+      return res.status(described.httpStatus).json({
         success: false,
-        message: "Failed to load submissions from Supabase.",
+        message: described.clientMessage,
       });
     }
 
-    const rows = Array.isArray(data) ? data : [];
-    const filtered = search
-      ? rows.filter((row) =>
-          [row.name, row.email, row.purpose, row.budget, row.subject, row.message]
-            .filter(Boolean)
-            .some((field) => String(field).toLowerCase().includes(search))
-        )
-      : rows;
+    const allRows = Array.isArray(data) ? data : [];
+    const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+    let recent7dCount = 0;
+    for (const row of allRows) {
+      const ts = Date.parse(row.created_at);
+      if (!Number.isNaN(ts) && ts >= sevenDaysAgoMs) {
+        recent7dCount += 1;
+      }
+    }
+
+    // If total rows exceed our 500-row fetch cap, query exact 7d count via GET
+    if (typeof count === "number" && count > allRows.length) {
+      const { count: exact7d, error: recentErr } = await supabase
+        .from(CONTACT_SUBMISSIONS_TABLE)
+        .select("id", { count: "exact" })
+        .gte("created_at", new Date(sevenDaysAgoMs).toISOString())
+        .limit(1);
+      if (!recentErr && typeof exact7d === "number") {
+        recent7dCount = exact7d;
+      }
+    }
+
+    const rangeStartMs = getRangeStartMs(range);
+    const filtered = allRows.filter((row) => {
+      if (rangeStartMs !== null) {
+        const ts = Date.parse(row.created_at);
+        if (Number.isNaN(ts) || ts < rangeStartMs) {
+          return false;
+        }
+      }
+
+      if (search) {
+        const matches = [
+          row.name,
+          row.email,
+          row.purpose,
+          row.budget,
+          row.subject,
+          row.message,
+        ]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(search));
+        if (!matches) return false;
+      }
+
+      return true;
+    });
 
     return res.status(200).json({
       success: true,
-      totalCount: totalCount ?? rows.length,
-      recent7dCount: recent7dCount ?? 0,
+      totalCount: typeof count === "number" ? count : allRows.length,
+      recent7dCount,
       submissions: filtered,
     });
   } catch (err) {
+    console.error("[Admin GetSubmissions Exception]", err?.message || err);
     return next(err);
   }
 }

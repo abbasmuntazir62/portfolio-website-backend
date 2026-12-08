@@ -1,6 +1,7 @@
 import validator from "validator";
 import {
   CONTACT_SUBMISSIONS_TABLE,
+  describeSupabaseError,
   getSupabaseAdmin,
 } from "../config/supabase.js";
 import { sendContactNotification } from "../config/mailer.js";
@@ -112,7 +113,11 @@ export async function submitContact(req, res, next) {
     const duplicateSince = new Date(
       Date.now() - DUPLICATE_WINDOW_MS
     ).toISOString();
-    const { data: recentMatches, error: duplicateCheckError } = await supabase
+    const {
+      data: recentMatches,
+      error: duplicateCheckError,
+      status: dupStatus,
+    } = await supabase
       .from(CONTACT_SUBMISSIONS_TABLE)
       .select("id")
       .eq("email", cleanEmail)
@@ -122,19 +127,13 @@ export async function submitContact(req, res, next) {
       .limit(1);
 
     if (duplicateCheckError) {
-      if (
-        duplicateCheckError.code === "42P01" ||
-        duplicateCheckError.code === "PGRST205"
-      ) {
-        return res.status(503).json({
-          success: false,
-          message:
-            "The contact_submissions table does not exist in Supabase yet. Run backend/supabase/schema.sql first.",
-        });
-      }
-      return res.status(500).json({
+      const described = describeSupabaseError("DuplicateCheck", {
+        error: duplicateCheckError,
+        status: dupStatus,
+      });
+      return res.status(described.httpStatus).json({
         success: false,
-        message: "Unable to verify submission right now. Please try again.",
+        message: described.clientMessage,
       });
     }
 
@@ -146,7 +145,11 @@ export async function submitContact(req, res, next) {
       });
     }
 
-    const { data: savedRow, error: insertError } = await supabase
+    const {
+      data: savedRow,
+      error: insertError,
+      status: insertStatus,
+    } = await supabase
       .from(CONTACT_SUBMISSIONS_TABLE)
       .insert([
         {
@@ -162,11 +165,13 @@ export async function submitContact(req, res, next) {
       .single();
 
     if (insertError || !savedRow) {
-      console.error("[Supabase Insert Error]", insertError?.message || insertError);
-      return res.status(500).json({
+      const described = describeSupabaseError("InsertSubmission", {
+        error: insertError,
+        status: insertStatus,
+      });
+      return res.status(described.httpStatus).json({
         success: false,
-        message:
-          "Unable to save your message right now. Please try again later.",
+        message: described.clientMessage,
       });
     }
 
